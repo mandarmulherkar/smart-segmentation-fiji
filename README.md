@@ -4,6 +4,8 @@ Reproducible, human-in-the-loop cell segmentation with QC, batch processing, and
 
 Designed to bridge deep learning (Cellpose) with real-world microscopy workflows inside Fiji.
 
+![Segmentation overlay](docs/screenshots/01_segmentation.png)
+
 ---
 
 ## Key Features
@@ -43,6 +45,8 @@ Keyboard-driven editing:
 - M → Merge ROIs
 - S → Split ROIs
 
+![Jump-to-fix workflow](docs/screenshots/03_workflow.png)
+
 ### Batch processing
 Run segmentation across folders of images.
 
@@ -51,11 +55,15 @@ Run segmentation across folders of images.
 - Heuristic rules (e.g., large blob detection)
 - QC table with clickable navigation
 
+![QC table with flags](docs/screenshots/02_qc.png)
+
 ### Reproducibility and replay
 Each batch generates a run_log.yaml file.
 
 Replay any run using:
 Replay from Log
+
+![run_log.yaml](docs/screenshots/04_run_log.png)
 
 ---
 
