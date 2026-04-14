@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Build artifacts
+plugin/build/
+plugin/build-test/
+*.class
+
+# Python
+python_backend/venv/
+python_backend/__pycache__/
+*.pyc
+
+# Batch outputs — regenerated on demand
+output/
+
+# Test fixtures — too large for git, see examples/README.md to regenerate
+test_images/
+
+# Claude Code local state
+.claude/
