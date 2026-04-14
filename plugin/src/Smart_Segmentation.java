@@ -373,19 +373,28 @@ public class Smart_Segmentation implements PlugIn {
                     //    it opened internally — the originalImage is untouched.
                     String baseName = inputFile.getName().replaceAll("(?i)\\.tiff?$", "");
                     File roiZip = new File(outputFolder, baseName + "_ROIs.zip");
-                    int roiCount = 0;
+                    final int[] roiCountHolder = { 0 };
                     if (roiZip.exists() && originalImage != null) {
-                        RoiManager rm = RoiManager.getInstance();
-                        if (rm == null) rm = new RoiManager();
-                        if (clearRoiOnRun) {
-                            rm.reset();
-                            originalImage.setOverlay(null);
-                        }
-                        rm.runCommand("Open", roiZip.getAbsolutePath());
-                        refreshOverlay(originalImage, rm);
+                        RoiManager existing = RoiManager.getInstance();
+                        final RoiManager rm = (existing != null) ? existing : new RoiManager();
+                        final boolean wipeRm = clearRoiOnRun;
+                        final String zipPath = roiZip.getAbsolutePath();
+                        // All RoiManager mutations on the EDT — the manager
+                        // window may already be painted from a previous run,
+                        // and concurrent writes from a worker thread crash
+                        // the FlatLaf list UI with an AIOOBE.
+                        runOnEdt(() -> {
+                            if (wipeRm) {
+                                rm.reset();
+                                originalImage.setOverlay(null);
+                            }
+                            rm.runCommand("Open", zipPath);
+                            refreshOverlay(originalImage, rm);
+                            roiCountHolder[0] = rm.getCount();
+                        });
                         installKeyListener(originalImage);
-                        roiCount = rm.getCount();
                     }
+                    int roiCount = roiCountHolder[0];
 
                     final int roiCountFinal = roiCount;
                     final int resultFinal = result;
@@ -731,8 +740,15 @@ public class Smart_Segmentation implements PlugIn {
 
                 // 6. Clean up — aggressive teardown to keep large batches
                 //    from leaking ImagePlus / ROI state across iterations.
-                imp.setOverlay(null);
-                if (clearRoiOnRun && rm != null) rm.reset();
+                //    RoiManager and ImagePlus overlay are Swing-backed, so
+                //    mutate them on the EDT to avoid racing the repaint.
+                final ImagePlus impForEdt = imp;
+                final RoiManager rmForEdt = rm;
+                final boolean wipeRm = clearRoiOnRun;
+                runOnEdt(() -> {
+                    impForEdt.setOverlay(null);
+                    if (wipeRm && rmForEdt != null) rmForEdt.reset();
+                });
                 imp.changes = false;
                 imp.close();
                 System.gc();
@@ -2071,21 +2087,14 @@ public class Smart_Segmentation implements PlugIn {
 
         IJ.log("Found " + labels.size() + " labels in mask.");
 
-        RoiManager rm = RoiManager.getInstance();
-        if (rm == null) {
-            rm = new RoiManager();
-        }
-        // Wipe stale state before loading — both the RoiManager AND the
-        // image overlay, so there's no risk of a previous run's drawn
-        // shapes surviving on top of the fresh mask.
-        if (clearRoiOnRun) {
-            rm.reset();
-            if (originalImage != null) originalImage.setOverlay(null);
-        }
-
+        // Build the Roi list on the calling thread — cheap, no shared state.
+        // The RoiManager is a Swing component, so we defer every mutation
+        // until we have the full batch, then do one atomic EDT update
+        // below. Without this, concurrent repaints on the EDT can index
+        // into a DefaultListModel whose Vector was just emptied by reset()
+        // → ArrayIndexOutOfBoundsException out of FlatListUI.paintCell.
         ThresholdToSelection tts = new ThresholdToSelection();
-        int roiCount = 0;
-
+        final List<Roi> newRois = new ArrayList<>();
         for (int label : labels) {
             ip.setThreshold(label, label, ImageProcessor.NO_LUT_UPDATE);
             maskImage.setProcessor(ip);
@@ -2093,22 +2102,55 @@ public class Smart_Segmentation implements PlugIn {
             Roi roi = tts.convert(ip);
             if (roi != null) {
                 roi.setName("Cell-" + label);
-                rm.addRoi(roi);
-                roiCount++;
+                newRois.add(roi);
             }
         }
 
+        RoiManager existing = RoiManager.getInstance();
+        final RoiManager rm = (existing != null) ? existing : new RoiManager();
+        final boolean clearFirst = clearRoiOnRun;
+        final ImagePlus imgForOverlay = originalImage;
+
+        runOnEdt(() -> {
+            if (clearFirst) {
+                rm.reset();
+                if (imgForOverlay != null) imgForOverlay.setOverlay(null);
+            }
+            for (Roi r : newRois) rm.addRoi(r);
+            if (imgForOverlay != null && !newRois.isEmpty()) {
+                refreshOverlay(imgForOverlay, rm);
+            }
+        });
+
         nextCellId = labels.isEmpty() ? 1 : labels.last() + 1;
 
-        IJ.log("Created " + roiCount + " ROIs.");
-
-        if (originalImage != null && roiCount > 0) {
-            refreshOverlay(originalImage, rm);
-            IJ.log("Overlay applied to: " + originalImage.getTitle());
+        IJ.log("Created " + newRois.size() + " ROIs.");
+        if (imgForOverlay != null && !newRois.isEmpty()) {
+            IJ.log("Overlay applied to: " + imgForOverlay.getTitle());
         }
 
         maskImage.close();
-        return roiCount;
+        return newRois.size();
+    }
+
+    /**
+     * Run a block on the EDT and block until it completes. If we're already
+     * on the EDT, just run it inline. Exceptions are swallowed + logged so a
+     * UI hiccup can't abort a batch. Use this for any mutation of
+     * {@link RoiManager} (or any other Swing model) from a worker thread —
+     * without it, EDT repaints can race against our writes and crash with
+     * an ArrayIndexOutOfBoundsException from the list UI delegate.
+     */
+    private static void runOnEdt(Runnable r) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(r);
+        } catch (Exception ex) {
+            IJ.log("EDT dispatch failed: " + ex.getMessage());
+        }
     }
 
     private String resolveProjectRoot() {
